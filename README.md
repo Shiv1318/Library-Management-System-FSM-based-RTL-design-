@@ -120,6 +120,7 @@ Using **configurable registers** instead of hardcoded values allows dynamic syst
 - **Digital Design Verification**
 - **Vivado (XSIM & Synthesis)**
 
----
+## Contributors
 
-## Project Structure
+- Shiv Kumar
+- Harsh Mishra
