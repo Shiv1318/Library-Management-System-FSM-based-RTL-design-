@@ -1,0 +1,31 @@
+//======================================================
+// File: config_regs.sv
+//======================================================
+`timescale 1ns/1ps
+module config_regs
+  import library_pkg::*;
+(
+  input  logic                  clk,
+  input  logic                  rst_n,
+  input  logic                  cfg_wr_en,
+  input  logic [1:0]            cfg_addr,
+  input  logic [15:0]           cfg_wr_data,
+  output logic [RATE_WIDTH-1:0] fine_rate,
+  output logic [DATE_WIDTH-1:0] borrow_days
+);
+  localparam logic [1:0] CFG_FINE_RATE   = 2'd0;
+  localparam logic [1:0] CFG_BORROW_DAYS = 2'd1;
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      fine_rate   <= 8'd5;   // fine per day
+      borrow_days <= 8'd14;  // borrow period
+    end else if (cfg_wr_en) begin
+      case (cfg_addr)
+        CFG_FINE_RATE:   fine_rate   <= cfg_wr_data[RATE_WIDTH-1:0];
+        CFG_BORROW_DAYS: borrow_days <= cfg_wr_data[DATE_WIDTH-1:0];
+        default: ;
+      endcase
+    end
+  end
+endmodule
