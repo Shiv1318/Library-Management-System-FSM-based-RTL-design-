@@ -1,0 +1,84 @@
+//======================================================
+// File: top.sv
+//======================================================
+`timescale 1ns/1ps
+module top
+  import library_pkg::*;
+(
+  input  logic                     clk,
+  input  logic                     rst_n,
+  // user interface
+  input  logic                     scan_book,
+  input  logic                     issue_req,
+  input  logic                     return_req,
+  input  logic [BOOK_ID_WIDTH-1:0] book_id,
+  input  logic [DATE_WIDTH-1:0]    curr_date,
+  // maintenance interface
+  input  logic                     maint_mode,
+  input  logic                     exit_maint,
+  input  logic                     cfg_wr_en,
+  input  logic [1:0]               cfg_addr,
+  input  logic [15:0]              cfg_wr_data,
+  input  logic                     maint_book_wr_en,
+  input  logic [BOOK_ID_WIDTH-1:0] maint_book_id,
+  input  logic                     maint_book_avail,
+  input  logic [DATE_WIDTH-1:0]    maint_due_date,
+  input  logic                     error_detected,
+  // outputs
+  output logic [FINE_WIDTH-1:0]    fine_amount,
+  output logic                     print_receipt,
+  output logic                     op_rejected,
+  output state_t                   curr_state
+);
+  logic do_issue, do_return, calc_fine, log_txn;
+  logic book_available, late_return;
+  logic [DATE_WIDTH-1:0] due_date, borrow_days;
+  logic [RATE_WIDTH-1:0] fine_rate;
+  txn_t                  txn_type_q;
+
+  // maintenance writes are only honoured while the FSM is in MAINTENANCE
+  logic in_maint;
+  assign in_maint = (curr_state == MAINTENANCE);
+
+  library_fsm u_fsm (
+    .clk, .rst_n, .scan_book, .issue_req, .return_req,
+    .book_available, .late_return,
+    .maint_mode, .exit_maint, .error_detected,
+    .do_issue, .do_return, .calc_fine, .print_receipt, .log_txn,
+    .op_rejected, .curr_state
+  );
+
+  config_regs u_cfg (
+    .clk, .rst_n,
+    .cfg_wr_en   (cfg_wr_en & in_maint),
+    .cfg_addr, .cfg_wr_data,
+    .fine_rate, .borrow_days
+  );
+
+  book_db u_book_db (
+    .clk, .rst_n, .book_id, .do_issue, .do_return,
+    .maint_wr_en     (maint_book_wr_en & in_maint),
+    .maint_book_id,
+    .maint_available (maint_book_avail),
+    .maint_due_date, .curr_date, .borrow_days,
+    .book_available, .late_return, .due_date_out(due_date)
+  );
+
+  fine_calc u_fine (
+    .clk, .rst_n, .calc_fine, .clr_fine(log_txn),
+    .curr_date, .due_date, .fine_rate, .fine_amount
+  );
+
+  // latch the transaction type (no longer depends on request pins staying high)
+  always_ff @(posedge clk) begin
+    if (!rst_n)         txn_type_q <= TXN_NONE;
+    else if (do_issue)  txn_type_q <= TXN_ISSUE;
+    else if (do_return) txn_type_q <= TXN_RETURN;
+  end
+
+  txn_logger u_logger (
+    .clk, .rst_n, .log_txn, .book_id,
+    .txn_type(txn_type_q), .fine_amount,
+    .rd_addr('0), .rd_book_id(), .rd_txn_type(), .rd_fine_amount()
+  );
+endmodule
