@@ -1,0 +1,55 @@
+//======================================================
+// File: book_db.sv
+// Description: Book database (availability + due date)
+//======================================================
+`timescale 1ns/1ps
+module book_db
+  import library_pkg::*;
+(
+  input  logic                     clk,
+  input  logic                     rst_n,
+  input  logic [BOOK_ID_WIDTH-1:0] book_id,
+  input  logic                     do_issue,
+  input  logic                     do_return,
+  input  logic                     maint_wr_en,
+  input  logic [BOOK_ID_WIDTH-1:0] maint_book_id,
+  input  logic                     maint_available,
+  input  logic [DATE_WIDTH-1:0]    maint_due_date,
+  input  logic [DATE_WIDTH-1:0]    curr_date,
+  input  logic [DATE_WIDTH-1:0]    borrow_days,      // NEW: from config_regs (was hard-coded 14)
+  output logic                     book_available,
+  output logic                     late_return,
+  output logic [DATE_WIDTH-1:0]    due_date_out
+);
+  logic                  book_avail_mem [0:MAX_BOOKS-1];
+  logic [DATE_WIDTH-1:0] due_date_mem   [0:MAX_BOOKS-1];
+  integer i;
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      for (i = 0; i < MAX_BOOKS; i = i + 1) begin
+        book_avail_mem[i] <= 1'b1;
+        due_date_mem[i]   <= '0;
+      end
+    end else if (maint_wr_en) begin
+      book_avail_mem[maint_book_id] <= maint_available;
+      due_date_mem[maint_book_id]   <= maint_due_date;
+    end else begin
+      if (do_issue && book_avail_mem[book_id]) begin
+        book_avail_mem[book_id] <= 1'b0;
+        due_date_mem[book_id]   <= curr_date + borrow_days;
+      end
+      if (do_return) begin
+        book_avail_mem[book_id] <= 1'b1;
+        due_date_mem[book_id]   <= '0;
+      end
+    end
+  end
+
+  always_comb begin
+    book_available = book_avail_mem[book_id];
+    due_date_out   = due_date_mem[book_id];
+    // only an ISSUED book can be late (old code flagged available books as late)
+    late_return    = !book_avail_mem[book_id] && (curr_date > due_date_mem[book_id]);
+  end
+endmodule
