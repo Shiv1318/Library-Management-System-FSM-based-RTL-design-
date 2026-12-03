@@ -1,0 +1,37 @@
+//======================================================
+// File: lib_if.sv
+// Description: Interface for Library Self-Checkout DUT
+//======================================================
+`timescale 1ns/1ps
+interface lib_if (input logic clk);
+  import library_pkg::*;
+
+  logic                     rst_n;
+  // user interface
+  logic                     scan_book, issue_req, return_req;
+  logic [BOOK_ID_WIDTH-1:0] book_id;
+  logic [DATE_WIDTH-1:0]    curr_date;
+  // maintenance interface
+  logic                     maint_mode, exit_maint;
+  logic                     cfg_wr_en;
+  logic [1:0]               cfg_addr;
+  logic [15:0]              cfg_wr_data;
+  logic                     maint_book_wr_en;
+  logic [BOOK_ID_WIDTH-1:0] maint_book_id;
+  logic                     maint_book_avail;
+  logic [DATE_WIDTH-1:0]    maint_due_date;
+  logic                     error_detected;
+  // outputs
+  logic [FINE_WIDTH-1:0]    fine_amount;
+  logic                     print_receipt, op_rejected;
+  state_t                   curr_state;
+
+  // ---- Protocol assertions ----
+  a_err_state: assert property (@(posedge clk) disable iff (!rst_n)
+                 error_detected |=> curr_state == ERROR)
+    else $error("[SVA] error_detected did not force ERROR state");
+
+  a_reject_moore: assert property (@(posedge clk) disable iff (!rst_n)
+                 (curr_state == REJECT) |-> op_rejected)
+    else $error("[SVA] op_rejected not asserted in REJECT state");
+endinterface
