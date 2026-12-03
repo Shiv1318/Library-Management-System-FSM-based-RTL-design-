@@ -1,0 +1,44 @@
+//======================================================
+// File: tb_top.sv
+// Description: UVM testbench top
+//======================================================
+`timescale 1ns/1ps
+module tb_top;
+  import uvm_pkg::*;
+  import lib_uvm_pkg::*;
+  `include "uvm_macros.svh"
+
+  logic clk = 0;
+  always #5 clk = ~clk;
+
+  lib_if vif (clk);
+
+  top dut (
+    .clk(clk), .rst_n(vif.rst_n),
+    .scan_book(vif.scan_book), .issue_req(vif.issue_req), .return_req(vif.return_req),
+    .book_id(vif.book_id), .curr_date(vif.curr_date),
+    .maint_mode(vif.maint_mode), .exit_maint(vif.exit_maint),
+    .cfg_wr_en(vif.cfg_wr_en), .cfg_addr(vif.cfg_addr), .cfg_wr_data(vif.cfg_wr_data),
+    .maint_book_wr_en(vif.maint_book_wr_en), .maint_book_id(vif.maint_book_id),
+    .maint_book_avail(vif.maint_book_avail), .maint_due_date(vif.maint_due_date),
+    .error_detected(vif.error_detected),
+    .fine_amount(vif.fine_amount), .print_receipt(vif.print_receipt),
+    .op_rejected(vif.op_rejected), .curr_state(vif.curr_state)
+  );
+
+  initial begin
+    vif.rst_n = 0;
+    repeat (5) @(posedge clk);
+    vif.rst_n = 1;
+  end
+
+  initial begin
+    uvm_config_db#(virtual lib_if)::set(null, "*", "vif", vif);
+    run_test("lib_test");
+  end
+
+  initial begin
+    $dumpfile("lib_tb.vcd");
+    $dumpvars(0, tb_top);
+  end
+endmodule
