@@ -1,0 +1,47 @@
+//======================================================
+// File: txn_logger.sv  
+// Description: Transaction logger (circular buffer)
+//======================================================
+`timescale 1ns/1ps
+module txn_logger
+  import library_pkg::*;
+(
+  input  logic                          clk,
+  input  logic                          rst_n,
+  input  logic                          log_txn,
+  input  logic [BOOK_ID_WIDTH-1:0]      book_id,
+  input  txn_t                          txn_type,
+  input  logic [FINE_WIDTH-1:0]         fine_amount,
+  input  logic [$clog2(MAX_TXNS)-1:0]   rd_addr,
+  output logic [BOOK_ID_WIDTH-1:0]      rd_book_id,
+  output txn_t                          rd_txn_type,
+  output logic [FINE_WIDTH-1:0]         rd_fine_amount
+);
+  logic [BOOK_ID_WIDTH-1:0]    log_book_id  [0:MAX_TXNS-1];
+  txn_t                        log_txn_type [0:MAX_TXNS-1];
+  logic [FINE_WIDTH-1:0]       log_fine_amt [0:MAX_TXNS-1];
+  logic [$clog2(MAX_TXNS)-1:0] wr_ptr;
+  integer i;
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      wr_ptr <= '0;
+      for (i = 0; i < MAX_TXNS; i = i + 1) begin
+        log_book_id[i]  <= '0;
+        log_txn_type[i] <= TXN_NONE;
+        log_fine_amt[i] <= '0;
+      end
+    end else if (log_txn) begin
+      log_book_id[wr_ptr]  <= book_id;
+      log_txn_type[wr_ptr] <= txn_type;
+      log_fine_amt[wr_ptr] <= fine_amount;
+      wr_ptr               <= wr_ptr + 1'b1;
+    end
+  end
+
+  always_comb begin
+    rd_book_id     = log_book_id[rd_addr];
+    rd_txn_type    = log_txn_type[rd_addr];
+    rd_fine_amount = log_fine_amt[rd_addr];
+  end
+endmodule
