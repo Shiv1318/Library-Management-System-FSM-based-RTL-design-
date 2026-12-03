@@ -1,0 +1,32 @@
+//======================================================
+// File: library_pkg.sv
+// Description: Common package for Library Self-Checkout
+//======================================================
+`timescale 1ns/1ps
+package library_pkg;
+  parameter int MAX_BOOKS     = 128; // total books supported
+  parameter int MAX_TXNS      = 64;  // transaction log depth
+  parameter int BOOK_ID_WIDTH = 7;   // log2(128)
+  parameter int DATE_WIDTH    = 8;   // simple day counter
+  parameter int FINE_WIDTH    = 12;  // fine amount width
+  parameter int RATE_WIDTH    = 8;   // fine rate width
+
+  // FSM state encoding
+  typedef enum logic [3:0] {
+    IDLE          = 4'd0,
+    SCAN_BOOK     = 4'd1,
+    CHECK_OP      = 4'd2,
+    ISSUE_BOOK    = 4'd3,
+    RETURN_BOOK   = 4'd4,
+    CALC_FINE     = 4'd5,
+    COMMIT_RETURN = 4'd6,   // NEW: DB update happens AFTER fine is latched
+    PRINT_RECEIPT = 4'd7,
+    LOG_TXN       = 4'd8,
+    REJECT        = 4'd9,   // NEW: invalid issue/return
+    MAINTENANCE   = 4'd10,
+    ERROR         = 4'd11
+  } state_t;
+
+  typedef enum logic       { OP_ISSUE = 1'b0, OP_RETURN = 1'b1 } op_t;
+  typedef enum logic [1:0] { TXN_NONE = 2'd0, TXN_ISSUE = 2'd1, TXN_RETURN = 2'd2 } txn_t;
+endpackage
