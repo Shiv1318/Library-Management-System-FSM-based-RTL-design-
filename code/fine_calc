@@ -1,0 +1,36 @@
+//======================================================
+// File: fine_calc.sv
+// Description: Fine datapath. Result is REGISTERED when
+//              calc_fine is high, cleared after logging,
+//              and saturates instead of silently wrapping.
+//======================================================
+`timescale 1ns/1ps
+module fine_calc
+  import library_pkg::*;
+(
+  input  logic                  clk,
+  input  logic                  rst_n,
+  input  logic                  calc_fine,
+  input  logic                  clr_fine,
+  input  logic [DATE_WIDTH-1:0] curr_date,
+  input  logic [DATE_WIDTH-1:0] due_date,
+  input  logic [RATE_WIDTH-1:0] fine_rate,
+  output logic [FINE_WIDTH-1:0] fine_amount
+);
+  localparam int PROD_W = DATE_WIDTH + RATE_WIDTH;
+  logic [DATE_WIDTH-1:0] late_days;
+  logic [PROD_W-1:0]     fine_raw;
+  logic [FINE_WIDTH-1:0] fine_sat;
+
+  always_comb begin
+    late_days = (curr_date > due_date) ? (curr_date - due_date) : '0;
+    fine_raw  = late_days * fine_rate;
+    fine_sat  = (fine_raw > PROD_W'((1 << FINE_WIDTH) - 1)) ? '1 : fine_raw[FINE_WIDTH-1:0];
+  end
+
+  always_ff @(posedge clk) begin
+    if (!rst_n)         fine_amount <= '0;
+    else if (clr_fine)  fine_amount <= '0;
+    else if (calc_fine) fine_amount <= fine_sat;
+  end
+endmodule
