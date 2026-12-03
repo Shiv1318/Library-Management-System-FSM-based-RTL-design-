@@ -1,8 +1,5 @@
 //======================================================
 // File: fine_calc.sv
-// Description: Fine datapath. Result is REGISTERED when
-//              calc_fine is high, cleared after logging,
-//              and saturates instead of silently wrapping.
 //======================================================
 `timescale 1ns/1ps
 module fine_calc
