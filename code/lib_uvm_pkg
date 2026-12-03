@@ -1,0 +1,430 @@
+//======================================================
+// File: lib_uvm_pkg.sv
+// Description: UVM environment for Library Self-Checkout
+//   item, sequences, sequencer, driver, monitor,
+//   scoreboard (+coverage), agent, env, test
+//======================================================
+package lib_uvm_pkg;
+  import uvm_pkg::*;
+  `include "uvm_macros.svh"
+  import library_pkg::*;
+
+  typedef enum {K_ISSUE, K_RETURN, K_BOTH, K_CFG_WR, K_BOOK_WR, K_ERR} lib_kind_e;
+
+  //----------------------------------------------------
+  // Transaction
+  //----------------------------------------------------
+  class lib_item extends uvm_sequence_item;
+    rand lib_kind_e kind;
+    rand bit [BOOK_ID_WIDTH-1:0] book_id;
+    rand bit [DATE_WIDTH-1:0]    curr_date;
+    rand bit [1:0]               cfg_addr;      // 0: fine rate, 1: borrow days
+    rand bit [15:0]              cfg_data;
+    rand bit                     mb_avail;
+    rand bit [DATE_WIDTH-1:0]    mb_due;
+    rand int unsigned            err_cycles;
+    // observed by monitor
+    bit                          rejected;
+    bit [FINE_WIDTH-1:0]         fine;
+
+    constraint c_def { soft curr_date inside {[0:100]};
+                       cfg_addr inside {[0:1]};
+                       err_cycles inside {[2:5]}; }
+
+    `uvm_object_utils(lib_item)
+    function new(string name = "lib_item"); super.new(name); endfunction
+
+    function string convert2string();
+      return $sformatf("kind=%s book=%0d date=%0d cfg[%0d]=%0d rej=%0b fine=%0d",
+                       kind.name(), book_id, curr_date, cfg_addr, cfg_data, rejected, fine);
+    endfunction
+  endclass
+
+  //----------------------------------------------------
+  // Sequences (6): normal, config, late, invalid, error, random
+  //----------------------------------------------------
+  class lib_base_seq extends uvm_sequence #(lib_item);
+    `uvm_object_utils(lib_base_seq)
+    function new(string name = "lib_base_seq"); super.new(name); endfunction
+
+    task send_op(lib_kind_e k, int id, int d);
+      lib_item t = lib_item::type_id::create("t");
+      start_item(t); t.kind = k; t.book_id = id; t.curr_date = d; finish_item(t);
+    endtask
+    task send_cfg(int a, int dat);
+      lib_item t = lib_item::type_id::create("t");
+      start_item(t); t.kind = K_CFG_WR; t.cfg_addr = a; t.cfg_data = dat; finish_item(t);
+    endtask
+    task send_bwr(int id, bit av, int due);
+      lib_item t = lib_item::type_id::create("t");
+      start_item(t); t.kind = K_BOOK_WR; t.book_id = id; t.mb_avail = av; t.mb_due = due; finish_item(t);
+    endtask
+    task send_err();
+      lib_item t = lib_item::type_id::create("t");
+      start_item(t); t.kind = K_ERR; t.err_cycles = 3; finish_item(t);
+    endtask
+  endclass
+
+  // 1) Normal issue / on-time return (fine = 0)
+  class normal_seq extends lib_base_seq;
+    `uvm_object_utils(normal_seq)
+    function new(string name = "normal_seq"); super.new(name); endfunction
+    task body();
+      send_op(K_ISSUE,  1, 1);   send_op(K_ISSUE,  2, 1);
+      send_op(K_RETURN, 1, 5);   send_op(K_RETURN, 2, 15);   // 15 == due date, not late
+    endtask
+  endclass
+
+  // 2) Maintenance: config registers + book DB write
+  class config_seq extends lib_base_seq;
+    `uvm_object_utils(config_seq)
+    function new(string name = "config_seq"); super.new(name); endfunction
+    task body();
+      send_cfg(0, 10);            // fine rate = 10/day
+      send_cfg(1, 10);            // borrow days = 10
+      send_bwr(31, 0, 20);        // book 31 marked issued, due day 20
+      send_op(K_RETURN, 31, 25);  // 5 days late -> fine 50
+    endtask
+  endclass
+
+  // 3) Late return incl. fine saturation
+  class late_seq extends lib_base_seq;
+    `uvm_object_utils(late_seq)
+    function new(string name = "late_seq"); super.new(name); endfunction
+    task body();
+      send_cfg(0, 5);  send_cfg(1, 7);
+      send_op(K_ISSUE, 10, 10);
+      send_op(K_RETURN, 10, 20);   // 3 days late -> 15
+      send_cfg(0, 200);
+      send_op(K_ISSUE, 11, 5);
+      send_op(K_RETURN, 11, 52);   // 40*200 > 4095 -> saturates
+    endtask
+  endclass
+
+  // 4) Invalid requests -> REJECT
+  class invalid_seq extends lib_base_seq;
+    `uvm_object_utils(invalid_seq)
+    function new(string name = "invalid_seq"); super.new(name); endfunction
+    task body();
+      send_op(K_RETURN, 20, 3);   // return of available book
+      send_op(K_ISSUE,  20, 3);   // ok
+      send_op(K_ISSUE,  20, 4);   // already issued
+      send_op(K_BOTH,   21, 4);   // ambiguous request
+      send_op(K_BOTH,   20, 4);
+      send_op(K_RETURN, 20, 5);   // ok
+    endtask
+  endclass
+
+  // 5) Error injection and recovery
+  class error_seq extends lib_base_seq;
+    `uvm_object_utils(error_seq)
+    function new(string name = "error_seq"); super.new(name); endfunction
+    task body();
+      send_err();
+      send_op(K_ISSUE,  40, 2);   // system must work after recovery
+      send_op(K_RETURN, 40, 3);
+    endtask
+  endclass
+
+  // 6) Constrained random issue/return traffic
+  class rand_seq extends lib_base_seq;
+    `uvm_object_utils(rand_seq)
+    rand int unsigned n;
+    constraint c_n { n inside {[40:60]}; }
+    function new(string name = "rand_seq"); super.new(name); endfunction
+    task body();
+      lib_item t;
+      repeat (n) begin
+        t = lib_item::type_id::create("t");
+        start_item(t);
+        if (!t.randomize() with { kind dist {K_ISSUE := 5, K_RETURN := 5, K_BOTH := 1};
+                                  book_id inside {[0:7]}; })
+          `uvm_error("RAND", "randomize failed")
+        finish_item(t);
+      end
+    endtask
+  endclass
+
+  typedef uvm_sequencer #(lib_item) lib_sequencer;
+
+  //----------------------------------------------------
+  // Driver
+  //----------------------------------------------------
+  class lib_driver extends uvm_driver #(lib_item);
+    `uvm_component_utils(lib_driver)
+    virtual lib_if vif;
+    function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+    function void build_phase(uvm_phase phase);
+      if (!uvm_config_db#(virtual lib_if)::get(this, "", "vif", vif))
+        `uvm_fatal("DRV", "virtual interface not set")
+    endfunction
+
+    task wait_state(state_t s, int tmo = 100);
+      int n = 0;
+      do begin @(posedge vif.clk); n++; end while (vif.curr_state !== s && n < tmo);
+      if (vif.curr_state !== s) `uvm_error("DRV", $sformatf("timeout waiting for %s", s.name()))
+    endtask
+
+    task init_signals();
+      vif.scan_book <= 0; vif.issue_req <= 0; vif.return_req <= 0;
+      vif.book_id <= 0;   vif.curr_date <= 0;
+      vif.maint_mode <= 0; vif.exit_maint <= 0; vif.cfg_wr_en <= 0;
+      vif.cfg_addr <= 0;  vif.cfg_wr_data <= 0;
+      vif.maint_book_wr_en <= 0; vif.maint_book_id <= 0;
+      vif.maint_book_avail <= 0; vif.maint_due_date <= 0;
+      vif.error_detected <= 0;
+    endtask
+
+    task run_phase(uvm_phase phase);
+      init_signals();
+      wait (vif.rst_n === 1'b1);
+      forever begin
+        seq_item_port.get_next_item(req);
+        case (req.kind)
+          K_ISSUE, K_RETURN, K_BOTH: drive_op(req);
+          K_CFG_WR, K_BOOK_WR:       drive_maint(req);
+          K_ERR:                     drive_err(req);
+        endcase
+        seq_item_port.item_done();
+      end
+    endtask
+
+    // scan_book is a one-cycle pulse; request pins stay until FSM is back in IDLE
+    task drive_op(lib_item t);
+      @(posedge vif.clk);
+      vif.book_id    <= t.book_id;
+      vif.curr_date  <= t.curr_date;
+      vif.issue_req  <= (t.kind == K_ISSUE  || t.kind == K_BOTH);
+      vif.return_req <= (t.kind == K_RETURN || t.kind == K_BOTH);
+      vif.scan_book  <= 1;
+      wait_state(SCAN_BOOK);
+      vif.scan_book  <= 0;
+      wait_state(IDLE);
+      vif.issue_req  <= 0;
+      vif.return_req <= 0;
+    endtask
+
+    // enter MAINTENANCE, do one write, exit
+    task drive_maint(lib_item t);
+      @(posedge vif.clk);
+      vif.maint_mode <= 1;
+      wait_state(MAINTENANCE);
+      vif.maint_mode <= 0;
+      if (t.kind == K_CFG_WR) begin
+        vif.cfg_addr <= t.cfg_addr; vif.cfg_wr_data <= t.cfg_data; vif.cfg_wr_en <= 1;
+      end else begin
+        vif.maint_book_id <= t.book_id;     vif.maint_book_avail <= t.mb_avail;
+        vif.maint_due_date <= t.mb_due;     vif.maint_book_wr_en <= 1;
+      end
+      @(posedge vif.clk);
+      vif.cfg_wr_en <= 0; vif.maint_book_wr_en <= 0;
+      vif.exit_maint <= 1;
+      wait_state(IDLE);
+      vif.exit_maint <= 0;
+    endtask
+
+    task drive_err(lib_item t);
+      @(posedge vif.clk);
+      vif.error_detected <= 1;
+      wait_state(ERROR);
+      repeat (t.err_cycles) @(posedge vif.clk);
+      vif.error_detected <= 0;
+      wait_state(IDLE);
+    endtask
+  endclass
+
+  //----------------------------------------------------
+  // Monitor : rebuilds one item per completed transaction
+  //----------------------------------------------------
+  class lib_monitor extends uvm_monitor;
+    `uvm_component_utils(lib_monitor)
+    virtual lib_if vif;
+    uvm_analysis_port #(lib_item) ap;
+    function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+    function void build_phase(uvm_phase phase);
+      ap = new("ap", this);
+      if (!uvm_config_db#(virtual lib_if)::get(this, "", "vif", vif))
+        `uvm_fatal("MON", "virtual interface not set")
+    endfunction
+
+    task run_phase(uvm_phase phase);
+      lib_item cur, m;
+      state_t  prev = IDLE;
+      bit      pending = 0;
+      forever begin
+        @(posedge vif.clk);
+        if (!vif.rst_n) begin pending = 0; prev = IDLE; continue; end
+        case (vif.curr_state)
+          CHECK_OP: begin
+            cur = lib_item::type_id::create("mon_op");
+            cur.book_id   = vif.book_id;
+            cur.curr_date = vif.curr_date;
+            cur.kind = (vif.issue_req && vif.return_req) ? K_BOTH :
+                       (vif.issue_req ? K_ISSUE : K_RETURN);
+            pending = 1;
+          end
+          REJECT: if (pending) begin
+            cur.rejected = 1; ap.write(cur); pending = 0;
+          end
+          LOG_TXN: if (pending) begin
+            cur.fine = vif.fine_amount; ap.write(cur); pending = 0;
+          end
+          MAINTENANCE: begin
+            if (vif.cfg_wr_en) begin
+              m = lib_item::type_id::create("mon_cfg");
+              m.kind = K_CFG_WR; m.cfg_addr = vif.cfg_addr; m.cfg_data = vif.cfg_wr_data;
+              ap.write(m);
+            end
+            if (vif.maint_book_wr_en) begin
+              m = lib_item::type_id::create("mon_bwr");
+              m.kind = K_BOOK_WR; m.book_id = vif.maint_book_id;
+              m.mb_avail = vif.maint_book_avail; m.mb_due = vif.maint_due_date;
+              ap.write(m);
+            end
+          end
+          ERROR: if (prev != ERROR) begin
+            m = lib_item::type_id::create("mon_err");
+            m.kind = K_ERR; ap.write(m); pending = 0;
+          end
+          default: ;
+        endcase
+        prev = vif.curr_state;
+      end
+    endtask
+  endclass
+
+  //----------------------------------------------------
+  // Scoreboard : reference model + functional coverage
+  //----------------------------------------------------
+  class lib_scoreboard extends uvm_scoreboard;
+    `uvm_component_utils(lib_scoreboard)
+    uvm_analysis_imp #(lib_item, lib_scoreboard) imp;
+
+    bit [DATE_WIDTH-1:0] due   [MAX_BOOKS];
+    bit                  avail [MAX_BOOKS];
+    int unsigned fine_rate = 5, borrow_days = 14;
+    int pass_cnt, fail_cnt, err_cnt;
+    lib_item cov_t;
+
+    covergroup cg;
+      cp_kind : coverpoint cov_t.kind { bins op[] = {K_ISSUE, K_RETURN, K_BOTH}; }
+      cp_rej  : coverpoint cov_t.rejected;
+      cp_fine : coverpoint cov_t.fine { bins zero = {0};
+                                        bins some = {[1:4094]};
+                                        bins sat  = {4095}; }
+      x_kind_rej : cross cp_kind, cp_rej;
+    endgroup
+
+    function new(string name, uvm_component parent);
+      super.new(name, parent);
+      cg = new();
+      foreach (avail[i]) begin avail[i] = 1; due[i] = 0; end
+    endfunction
+
+    function void build_phase(uvm_phase phase);
+      imp = new("imp", this);
+    endfunction
+
+    function void write(lib_item t);
+      bit exp_rej;
+      int exp_fine = 0;
+      case (t.kind)
+        K_CFG_WR: begin
+          if (t.cfg_addr == 0) fine_rate   = t.cfg_data[RATE_WIDTH-1:0];
+          if (t.cfg_addr == 1) borrow_days = t.cfg_data[DATE_WIDTH-1:0];
+        end
+        K_BOOK_WR: begin avail[t.book_id] = t.mb_avail; due[t.book_id] = t.mb_due; end
+        K_ERR: err_cnt++;
+        default: begin
+          case (t.kind)
+            K_ISSUE:  exp_rej = !avail[t.book_id];
+            K_RETURN: exp_rej =  avail[t.book_id];
+            default:  exp_rej = 1;                       // K_BOTH
+          endcase
+          if (!exp_rej && t.kind == K_RETURN && t.curr_date > due[t.book_id]) begin
+            exp_fine = (t.curr_date - due[t.book_id]) * fine_rate;
+            if (exp_fine > (1 << FINE_WIDTH) - 1) exp_fine = (1 << FINE_WIDTH) - 1;
+          end
+          if (t.rejected !== exp_rej ||
+              (!exp_rej && t.fine !== exp_fine[FINE_WIDTH-1:0])) begin
+            fail_cnt++;
+            `uvm_error("SCB", $sformatf("MISMATCH %s | exp_rej=%0b exp_fine=%0d",
+                                         t.convert2string(), exp_rej, exp_fine))
+          end else begin
+            pass_cnt++;
+            `uvm_info("SCB", $sformatf("PASS %s", t.convert2string()), UVM_MEDIUM)
+          end
+          // update model
+          if (!exp_rej) begin
+            if (t.kind == K_ISSUE) begin avail[t.book_id] = 0; due[t.book_id] = t.curr_date + borrow_days; end
+            else                   begin avail[t.book_id] = 1; due[t.book_id] = 0; end
+          end
+          cov_t = t; cg.sample();
+        end
+      endcase
+    endfunction
+
+    function void report_phase(uvm_phase phase);
+      `uvm_info("SCB", $sformatf("PASS=%0d FAIL=%0d ERR_EVENTS=%0d COV=%.1f%%",
+                pass_cnt, fail_cnt, err_cnt, cg.get_inst_coverage()), UVM_LOW)
+      if (fail_cnt == 0 && pass_cnt > 0) `uvm_info("SCB", "*** TEST PASSED ***", UVM_LOW)
+      else                               `uvm_error("SCB", "*** TEST FAILED ***")
+    endfunction
+  endclass
+
+  //----------------------------------------------------
+  // Agent / Env / Test
+  //----------------------------------------------------
+  class lib_agent extends uvm_agent;
+    `uvm_component_utils(lib_agent)
+    lib_sequencer sqr;  lib_driver drv;  lib_monitor mon;
+    function new(string name, uvm_component parent); super.new(name, parent); endfunction
+    function void build_phase(uvm_phase phase);
+      sqr = lib_sequencer::type_id::create("sqr", this);
+      drv = lib_driver   ::type_id::create("drv", this);
+      mon = lib_monitor  ::type_id::create("mon", this);
+    endfunction
+    function void connect_phase(uvm_phase phase);
+      drv.seq_item_port.connect(sqr.seq_item_export);
+    endfunction
+  endclass
+
+  class lib_env extends uvm_env;
+    `uvm_component_utils(lib_env)
+    lib_agent agt;  lib_scoreboard scb;
+    function new(string name, uvm_component parent); super.new(name, parent); endfunction
+    function void build_phase(uvm_phase phase);
+      agt = lib_agent     ::type_id::create("agt", this);
+      scb = lib_scoreboard::type_id::create("scb", this);
+    endfunction
+    function void connect_phase(uvm_phase phase);
+      agt.mon.ap.connect(scb.imp);
+    endfunction
+  endclass
+
+  class lib_test extends uvm_test;
+    `uvm_component_utils(lib_test)
+    lib_env env;
+    function new(string name = "lib_test", uvm_component parent = null); super.new(name, parent); endfunction
+    function void build_phase(uvm_phase phase);
+      env = lib_env::type_id::create("env", this);
+    endfunction
+
+    task run_phase(uvm_phase phase);
+      normal_seq  s1 = normal_seq ::type_id::create("s1");
+      config_seq  s2 = config_seq ::type_id::create("s2");
+      late_seq    s3 = late_seq   ::type_id::create("s3");
+      invalid_seq s4 = invalid_seq::type_id::create("s4");
+      error_seq   s5 = error_seq  ::type_id::create("s5");
+      rand_seq    s6 = rand_seq   ::type_id::create("s6");
+      phase.raise_objection(this);
+      if (!s6.randomize()) `uvm_error("TEST", "rand_seq randomize failed")
+      s1.start(env.agt.sqr);  s2.start(env.agt.sqr);  s3.start(env.agt.sqr);
+      s4.start(env.agt.sqr);  s5.start(env.agt.sqr);  s6.start(env.agt.sqr);
+      repeat (10) @(posedge env.agt.drv.vif.clk);
+      phase.drop_objection(this);
+    endtask
+  endclass
+endpackage
