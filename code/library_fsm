@@ -1,0 +1,86 @@
+//======================================================
+// File: library_fsm.sv
+// Description: MOORE FSM controller
+//======================================================
+`timescale 1ns/1ps
+module library_fsm
+  import library_pkg::*;
+(
+  input  logic   clk,
+  input  logic   rst_n,
+  // user inputs (held stable by the requester until the FSM returns to IDLE)
+  input  logic   scan_book,
+  input  logic   issue_req,
+  input  logic   return_req,
+  // status from datapath
+  input  logic   book_available,
+  input  logic   late_return,
+  // maintenance & error
+  input  logic   maint_mode,
+  input  logic   exit_maint,
+  input  logic   error_detected,
+  // Moore outputs
+  output logic   do_issue,
+  output logic   do_return,
+  output logic   calc_fine,
+  output logic   print_receipt,
+  output logic   log_txn,
+  output logic   op_rejected,
+  output state_t curr_state
+);
+  state_t state, next_state;
+  assign curr_state = state;
+
+  // 1) state register
+  always_ff @(posedge clk) begin
+    if (!rst_n) state <= IDLE;
+    else        state <= next_state;
+  end
+
+  // 2) next-state logic
+  always_comb begin
+    next_state = state;
+    case (state)
+      IDLE: begin
+        if (maint_mode)      next_state = MAINTENANCE;
+        else if (scan_book)  next_state = SCAN_BOOK;
+      end
+      SCAN_BOOK: next_state = CHECK_OP;
+      CHECK_OP: begin
+        if (issue_req && return_req)   next_state = REJECT;       // ambiguous request
+        else if (issue_req)            next_state = book_available  ? ISSUE_BOOK  : REJECT;
+        else if (return_req)           next_state = !book_available ? RETURN_BOOK : REJECT;
+      end
+      ISSUE_BOOK:    next_state = PRINT_RECEIPT;
+      RETURN_BOOK:   next_state = late_return ? CALC_FINE : COMMIT_RETURN;
+      CALC_FINE:     next_state = COMMIT_RETURN;
+      COMMIT_RETURN: next_state = PRINT_RECEIPT;
+      PRINT_RECEIPT: next_state = LOG_TXN;
+      LOG_TXN:       next_state = IDLE;
+      REJECT:        next_state = IDLE;
+      MAINTENANCE:   if (exit_maint) next_state = IDLE;
+      ERROR:         if (!error_detected) next_state = IDLE;      // recoverable now
+      default:       next_state = IDLE;
+    endcase
+    if (error_detected) next_state = ERROR;                       // global override
+  end
+
+  // 3) MOORE output logic: case(state) only
+  always_comb begin
+    do_issue      = 1'b0;
+    do_return     = 1'b0;
+    calc_fine     = 1'b0;
+    print_receipt = 1'b0;
+    log_txn       = 1'b0;
+    op_rejected   = 1'b0;
+    case (state)
+      ISSUE_BOOK:    do_issue      = 1'b1;
+      CALC_FINE:     calc_fine     = 1'b1;
+      COMMIT_RETURN: do_return     = 1'b1;
+      PRINT_RECEIPT: print_receipt = 1'b1;
+      LOG_TXN:       log_txn       = 1'b1;
+      REJECT:        op_rejected   = 1'b1;
+      default: ;
+    endcase
+  end
+endmodule
